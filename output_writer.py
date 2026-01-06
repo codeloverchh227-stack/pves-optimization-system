@@ -1,10 +1,10 @@
-
 """
 output_writer.py
 光储充优化项目输出模块
 将优化结果写入Excel文件，包含时间列
 """
-
+# 在 output_writer.py 顶部添加
+from typing import Optional
 import pandas as pd
 import numpy as np
 import os
@@ -318,6 +318,93 @@ class OutputWriter:
         summary_df = pd.DataFrame(summary_stats)
         summary_df.to_excel(writer, sheet_name='优化摘要', index=False)
 
+    def _write_strategy_sheets(self, writer):
+        """写入策略相关的工作表"""
+        # 检查是否有策略结果
+        if not hasattr(self.results, 'strategy_table') or not self.results.strategy_table:
+            return
+
+        # 1. 写入策略验证结果
+        if self.results.strategy_validation:
+            validation_df = pd.DataFrame([self.results.strategy_validation])
+            validation_df.to_excel(writer, sheet_name='策略验证', index=False)
+            print(f"策略验证: 1 行数据")
+
+        # 2. 写入综合策略表
+        if self.results.strategy_table:
+            strategy_data = []
+            for time_str, strategies in self.results.strategy_table.items():
+                row = {'时间': time_str}
+
+                # 综合策略
+                general = strategies.get('综合策略', {})
+                row.update({
+                    '综合策略_动作': general.get('动作', ''),
+                    '综合策略_功率(kW)': general.get('功率_kW', 0),
+                    '综合策略_条件': general.get('条件', ''),
+                    '综合策略_优先级': general.get('优先级', '中')
+                })
+
+                # 工作日策略
+                workday = strategies.get('工作日策略', {})
+                row.update({
+                    '工作日策略_动作': workday.get('动作', ''),
+                    '工作日策略_功率(kW)': workday.get('功率_kW', 0),
+                    '工作日策略_条件': workday.get('条件', '')
+                })
+
+                # 节假日策略
+                holiday = strategies.get('节假日策略', {})
+                row.update({
+                    '节假日策略_动作': holiday.get('动作', ''),
+                    '节假日策略_功率(kW)': holiday.get('功率_kW', 0),
+                    '节假日策略_条件': holiday.get('条件', '')
+                })
+
+                strategy_data.append(row)
+
+            strategy_df = pd.DataFrame(strategy_data)
+            strategy_df.to_excel(writer, sheet_name='策略总表', index=False)
+            print(f"策略总表: {len(strategy_df)} 行数据")
+
+        # 3. 写入策略摘要
+        self._write_strategy_summary(writer)
+
+    def _write_strategy_summary(self, writer):
+        """写入策略摘要"""
+        summary_data = []
+
+        # 统计综合策略
+        if hasattr(self.results, 'strategy_table') and self.results.strategy_table:
+            action_counts = {'charge': 0, 'discharge': 0, 'idle': 0}
+            for strategies in self.results.strategy_table.values():
+                action = strategies.get('综合策略', {}).get('动作', '')
+                if action in action_counts:
+                    action_counts[action] += 1
+
+            summary_data.append({
+                '策略类型': '综合策略',
+                '总时段数': len(self.results.strategy_table),
+                '充电时段': action_counts['charge'],
+                '放电时段': action_counts['discharge'],
+                '闲置时段': action_counts['idle']
+            })
+
+        # 添加验证结果
+        if hasattr(self.results, 'strategy_validation') and self.results.strategy_validation:
+            validation = self.results.strategy_validation
+            summary_data.append({
+                '策略类型': '验证结果',
+                '收益达成率(%)': validation.get('收益达成率', 0),
+                '策略匹配率(%)': validation.get('策略匹配率', 0),
+                '原始总收益(元)': validation.get('原始总收益', 0),
+                '策略模拟收益(元)': validation.get('策略模拟收益', 0)
+            })
+
+        if summary_data:
+            summary_df = pd.DataFrame(summary_data)
+            summary_df.to_excel(writer, sheet_name='策略摘要', index=False)
+
     def write_to_excel(self, output_path: str):
         """将结果写入Excel文件"""
         try:
@@ -325,29 +412,24 @@ class OutputWriter:
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
             with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
-                # 写入详细输出
+                # 原有输出
                 detailed_df = self.create_detailed_output()
                 if not detailed_df.empty:
                     detailed_df.to_excel(writer, sheet_name='详细输出', index=False)
-                    print(f"详细输出: {len(detailed_df)} 行数据")
 
-                # 写入按日输出
                 daily_df = self.create_daily_output(detailed_df)
                 if not daily_df.empty:
                     daily_df.to_excel(writer, sheet_name='按日输出', index=False)
-                    print(f"按日输出: {len(daily_df)} 行数据")
 
-                # 写入总日常输出
                 total_df = self.create_total_output(detailed_df)
                 if not total_df.empty:
                     total_df.to_excel(writer, sheet_name='总日常输出', index=False)
-                    print(f"总日常输出: {len(total_df)} 行数据")
 
-                # 添加系统信息页
                 self._write_system_info(writer)
-
-                # 添加优化结果摘要页
                 self._write_optimization_summary(writer, detailed_df)
+
+                # 新增：写入策略信息
+                self._write_strategy_sheets(writer)
 
             print(f"结果已保存到: {output_path}")
 
@@ -356,3 +438,111 @@ class OutputWriter:
             import traceback
             traceback.print_exc()
             raise
+
+        # 修改 _write_strategy_constrained_results 方法，添加检查
+        def _write_strategy_constrained_results(self, writer):
+            """写入策略约束优化结果"""
+            if not hasattr(self.results, 'strategy_constrained_results') or \
+                    not self.results.strategy_constrained_results or \
+                    not self.results.strategy_constrained_results.success:
+                return
+
+            print("写入策略约束优化结果...")
+
+            # 1. 策略约束详细输出
+            constrained_results = self.results.strategy_constrained_results
+            var_values = constrained_results.variables
+
+            # 创建详细输出DataFrame
+            detailed_df = pd.DataFrame()
+
+            # 添加时间列
+            if self.has_time_column:
+                detailed_df['时间'] = self.df['时间']
+            else:
+                times = []
+                for i in range(self.T):
+                    hour = i * self.time_info.time_step / 60
+                    times.append(f"{int(hour):02d}:{int((hour % 1) * 60):02d}")
+                detailed_df['时间'] = times
+
+            # 添加决策变量
+            detailed_df['光伏给充电桩充电量(kW)'] = var_values['pv_to_charging']
+            detailed_df['光伏给储能充电量(kW)'] = var_values['pv_to_storage']
+            detailed_df['光伏上网电量(kW)'] = var_values['pv_to_grid']
+            detailed_df['储能放电给充电桩量(kW)'] = var_values['storage_to_charging']
+            detailed_df['电网给储能充电量(kW)'] = var_values['grid_to_storage']
+            detailed_df['电网购电给充电桩充电量(kW)'] = var_values['grid_to_charging']
+
+            # 添加SOC
+            soc_percent = [soc / self.storage_info.capacity * 100
+                           for soc in constrained_results.soc_trajectory]
+            detailed_df['储能SOC(%)'] = soc_percent
+
+            # 添加策略执行标志
+            strategy_flags = []
+            if hasattr(self.results, 'strategy_table') and self.results.strategy_table:
+                for time_str in detailed_df['时间']:
+                    if time_str in self.results.strategy_table:
+                        action = self.results.strategy_table[time_str].get('综合策略', {}).get('动作', '')
+                        strategy_flags.append(action)
+                    else:
+                        strategy_flags.append('')
+            else:
+                strategy_flags = [''] * len(detailed_df)
+            detailed_df['策略执行'] = strategy_flags
+
+            detailed_df.to_excel(writer, sheet_name='策略约束详细输出', index=False)
+
+            # 2. 策略约束优化摘要
+            if hasattr(self.results, 'strategy_constrained_summary'):
+                summary = self.results.strategy_constrained_summary
+
+                # 创建对比表
+                comparison_data = []
+
+                # 原始优化结果
+                comparison_data.append({
+                    '优化类型': '原始优化',
+                    '总收益(元)': self.results.objective_value,
+                    '策略点数': 'N/A'
+                })
+
+                # 策略约束优化结果
+                comparison_data.append({
+                    '优化类型': '策略约束优化',
+                    '总收益(元)': constrained_results.objective_value,
+                    '策略点数': summary.get('策略约束点数', 0)
+                })
+
+                # 策略模拟结果（如果有）
+                if hasattr(self.results, 'strategy_validation'):
+                    validation = self.results.strategy_validation
+                    comparison_data.append({
+                        '优化类型': '策略模拟',
+                        '总收益(元)': validation.get('策略模拟收益', 0),
+                        '策略点数': 'N/A'
+                    })
+
+                comparison_df = pd.DataFrame(comparison_data)
+                comparison_df.to_excel(writer, sheet_name='策略优化对比', index=False)
+
+        def write_to_excel(self, output_path: str):
+            """将结果写入Excel文件"""
+            try:
+                # 创建输出目录
+                os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+                with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
+                    # ... [原有输出] ...
+
+                    # 新增：写入策略约束优化结果
+                    self._write_strategy_constrained_results(writer)
+
+                print(f"结果已保存到: {output_path}")
+
+            except Exception as e:
+                print(f"写入Excel文件时出错: {e}")
+                import traceback
+                traceback.print_exc()
+                raise

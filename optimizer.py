@@ -1,15 +1,21 @@
-
 """
 optimizer.py
 光储充优化项目优化模块
 使用线性规划进行多时段优化，支持整体优化和按日优化
 """
+# 在optimizer.py开头添加导入
+try:
+    from strategy_extractor import StrategyExtractor
+except ImportError:
+    StrategyExtractor = None
+    print("警告: 无法导入StrategyExtractor，策略提取功能将不可用")
 
 import pulp
 import pandas as pd
 import numpy as np
 from typing import Dict, List, Tuple
 import warnings
+
 warnings.filterwarnings('ignore')
 
 # 导入基础数据结构
@@ -19,6 +25,7 @@ except ImportError:
     # 如果base_models.py不存在，内联定义
     from dataclasses import dataclass
     from typing import Dict, List
+
 
     @dataclass
     class StorageInfo:
@@ -31,6 +38,7 @@ except ImportError:
         charge_eff: float = 0.95
         discharge_eff: float = 0.95
 
+
     @dataclass
     class TimeInfo:
         time_step: int
@@ -39,12 +47,14 @@ except ImportError:
         start_hour: int = 0
         end_hour: int = 24
 
+
     @dataclass
     class OptimizationResults:
         success: bool
         objective_value: float
         variables: Dict[str, List[float]]
         soc_trajectory: List[float]
+
 
 class Optimizer:
     def __init__(self, storage_info: StorageInfo, time_info: TimeInfo,
@@ -56,7 +66,7 @@ class Optimizer:
 
         # 检查是否有时间列
         self.has_time_column = '时间' in self.df.columns
-        
+
         # 提取时间序列数据
         self.pv_generation = self.df['光伏预测发电量'].values  # kW
         self.electricity_price = self.df['峰谷电价'].values  # 元/kWh
@@ -84,7 +94,7 @@ class Optimizer:
         """从时间列提取每天的分界点"""
         # 假设时间格式为 "HH:MM" 或 "YYYY-MM-DD HH:MM"
         times = self.df['时间'].tolist()
-        
+
         # 尝试判断时间格式
         if ' ' in times[0]:  # 有日期信息
             # 提取日期部分
@@ -97,10 +107,10 @@ class Optimizer:
                     changes.append(i)
                     current_date = date
             changes.append(len(times))  # 添加最后一天结束位置
-            
+
             self.daily_boundaries = changes
             self.num_days = len(changes)
-            
+
             # 计算每天的开始和结束索引
             self.daily_indices = []
             start_idx = 0
@@ -111,13 +121,13 @@ class Optimizer:
             # 只有时间信息，按固定步长分割
             steps_per_day = 24 * 60 // self.time_info.time_step
             self.num_days = len(times) // steps_per_day
-            
+
             self.daily_indices = []
             for day in range(self.num_days):
                 start_idx = day * steps_per_day
                 end_idx = min((day + 1) * steps_per_day, len(times))
                 self.daily_indices.append((start_idx, end_idx))
-            
+
             # 如果有剩余数据，添加到最后一天
             if len(times) % steps_per_day != 0 and self.num_days > 0:
                 self.daily_indices[-1] = (self.daily_indices[-1][0], len(times))
@@ -125,18 +135,18 @@ class Optimizer:
     def create_model_for_period(self, start_idx: int, end_idx: int, initial_soc: float):
         """为指定时间段创建优化模型"""
         T_period = end_idx - start_idx
-        
+
         # 创建模型
         model = pulp.LpProblem(f"光储充优化_时段_{start_idx}_{end_idx}", pulp.LpMaximize)
         vars = {}
-        
+
         # 定义决策变量
         var_names = [
-            'pv_to_charging',    # 光伏给充电桩充电量
-            'pv_to_storage',     # 光伏给储能充电量
-            'pv_to_grid',        # 光伏上网电量
+            'pv_to_charging',  # 光伏给充电桩充电量
+            'pv_to_storage',  # 光伏给储能充电量
+            'pv_to_grid',  # 光伏上网电量
             'storage_to_charging',  # 储能放电给充电桩量
-            'grid_to_storage',   # 电网给储能充电量
+            'grid_to_storage',  # 电网给储能充电量
             'grid_to_charging',  # 电网购电给充电桩充电量
         ]
 
@@ -146,8 +156,8 @@ class Optimizer:
 
         # 储能SOC变量
         vars['soc'] = [pulp.LpVariable(f"soc_{t}",
-                                      lowBound=self.storage_info.min_soc * self.storage_info.capacity,
-                                      upBound=self.storage_info.max_soc * self.storage_info.capacity)
+                                       lowBound=self.storage_info.min_soc * self.storage_info.capacity,
+                                       upBound=self.storage_info.max_soc * self.storage_info.capacity)
                        for t in range(T_period)]
 
         # 二进制变量用于互斥约束
@@ -155,40 +165,40 @@ class Optimizer:
                                for t in range(T_period)]
         vars['discharge_flag'] = [pulp.LpVariable(f"discharge_flag_{t}", cat='Binary')
                                   for t in range(T_period)]
-        
+
         time_step_hours = self.time_info.time_step / 60  # 转换为小时
-        
+
         # 1. 光伏出力约束
         for t in range(T_period):
             model += (vars['pv_to_charging'][t] +
-                     vars['pv_to_storage'][t] +
-                     vars['pv_to_grid'][t] <= self.pv_generation[start_idx + t])
+                      vars['pv_to_storage'][t] +
+                      vars['pv_to_grid'][t] <= self.pv_generation[start_idx + t])
 
         # 2. 充电桩负荷约束
         for t in range(T_period):
             model += (vars['pv_to_charging'][t] +
-                     vars['storage_to_charging'][t] +
-                     vars['grid_to_charging'][t] <= self.charging_load[start_idx + t])
+                      vars['storage_to_charging'][t] +
+                      vars['grid_to_charging'][t] <= self.charging_load[start_idx + t])
 
         # 3. 最大需量约束
         for t in range(T_period):
             model += (vars['grid_to_storage'][t] +
-                     vars['grid_to_charging'][t] <= self.time_info.max_demand)
+                      vars['grid_to_charging'][t] <= self.time_info.max_demand)
 
         # 4. 储能功率约束
         for t in range(T_period):
             # 充电功率约束
             model += (vars['pv_to_storage'][t] +
-                     vars['grid_to_storage'][t] <=
-                     self.storage_info.rated_power * vars['charge_flag'][t])
+                      vars['grid_to_storage'][t] <=
+                      self.storage_info.rated_power * vars['charge_flag'][t])
 
             # 放电功率约束
             model += (vars['storage_to_charging'][t] <=
-                     self.storage_info.rated_power * vars['discharge_flag'][t])
+                      self.storage_info.rated_power * vars['discharge_flag'][t])
 
             # 充放电互斥约束
             model += (vars['charge_flag'][t] +
-                     vars['discharge_flag'][t] <= 1)
+                      vars['discharge_flag'][t] <= 1)
 
         # 5. 储能SOC动态约束
         # 初始SOC
@@ -196,18 +206,18 @@ class Optimizer:
 
         # SOC动态更新
         for t in range(1, T_period):
-            charge_amount = (vars['pv_to_storage'][t-1] +
-                            vars['grid_to_storage'][t-1]) * self.storage_info.charge_eff
-            discharge_amount = (vars['storage_to_charging'][t-1]) / self.storage_info.discharge_eff
+            charge_amount = (vars['pv_to_storage'][t - 1] +
+                             vars['grid_to_storage'][t - 1]) * self.storage_info.charge_eff
+            discharge_amount = (vars['storage_to_charging'][t - 1]) / self.storage_info.discharge_eff
 
             model += (vars['soc'][t] ==
-                     vars['soc'][t-1] + charge_amount * time_step_hours -
-                     discharge_amount * time_step_hours)
+                      vars['soc'][t - 1] + charge_amount * time_step_hours -
+                      discharge_amount * time_step_hours)
 
         # 如果是最后一天，设置最终SOC约束
         if end_idx == self.T:
-            model += (vars['soc'][T_period-1] >=
-                     self.storage_info.end_soc * self.storage_info.capacity)
+            model += (vars['soc'][T_period - 1] >=
+                      self.storage_info.end_soc * self.storage_info.capacity)
 
         # 6. 光伏上网约束（如果光伏不允许上网，则上网电量为0）
         if self.time_info.pv_allow_grid == 2:  # 2表示不允许上网
@@ -242,45 +252,45 @@ class Optimizer:
         # 总目标函数
         total_income = pv_income + storage_income + charging_income
         model += total_income
-        
+
         return model, vars, time_step_hours, T_period
 
     def solve_daily_optimization(self):
         """按日进行优化"""
         print(f"开始按日优化，共检测到 {len(self.daily_indices)} 天")
-        
+
         all_results = []
         current_soc = self.storage_info.initial_soc
         total_objective = 0
-        
+
         for day_idx, (start_idx, end_idx) in enumerate(self.daily_indices):
-            print(f"正在优化第 {day_idx + 1} 天 (时间步 {start_idx} 到 {end_idx-1})...")
-            
+            print(f"正在优化第 {day_idx + 1} 天 (时间步 {start_idx} 到 {end_idx - 1})...")
+
             # 创建并求解当天的优化问题
             model, vars, time_step_hours, T_period = self.create_model_for_period(
                 start_idx, end_idx, current_soc
             )
-            
+
             # 求解
             solver = pulp.PULP_CBC_CMD(msg=False, timeLimit=30)
             model.solve(solver)
-            
+
             status = pulp.LpStatus[model.status]
-            
+
             if status == 'Optimal':
                 # 提取结果
                 var_values = {}
                 for var_name, var_list in vars.items():
                     if var_name not in ['charge_flag', 'discharge_flag']:
                         var_values[var_name] = [pulp.value(var) for var in var_list]
-                
+
                 soc_trajectory = [pulp.value(var) for var in vars['soc']]
                 day_objective = pulp.value(model.objective)
                 total_objective += day_objective
-                
+
                 # 更新SOC为当天结束时的SOC（用于下一天的初始SOC）
                 current_soc = soc_trajectory[-1] / self.storage_info.capacity
-                
+
                 # 保存当天的结果
                 day_result = {
                     'start_idx': start_idx,
@@ -290,7 +300,7 @@ class Optimizer:
                     'soc_trajectory': soc_trajectory
                 }
                 all_results.append(day_result)
-                
+
                 print(f"  第 {day_idx + 1} 天优化完成，收益: {day_objective:.2f} 元")
             else:
                 print(f"  第 {day_idx + 1} 天优化失败，状态: {status}")
@@ -300,27 +310,27 @@ class Optimizer:
                     variables={},
                     soc_trajectory=[]
                 )
-        
+
         # 合并所有天的结果
         merged_variables = {}
         merged_soc = []
-        
+
         # 初始化变量列表
         var_names = ['pv_to_charging', 'pv_to_storage', 'pv_to_grid',
                      'storage_to_charging', 'grid_to_storage', 'grid_to_charging']
-        
+
         for name in var_names:
             merged_variables[name] = []
-        
+
         # 按顺序合并每天的结果
         for day_result in all_results:
             for name in var_names:
                 merged_variables[name].extend(day_result['variables'][name])
             merged_soc.extend(day_result['soc_trajectory'])
-        
+
         # 添加soc到variables中
         merged_variables['soc'] = merged_soc
-        
+
         self.all_results = all_results
         self.results = OptimizationResults(
             success=True,
@@ -328,10 +338,10 @@ class Optimizer:
             variables=merged_variables,
             soc_trajectory=merged_soc
         )
-        
+
         return self.results
 
-##使用热启动进行全局优化
+    ##使用热启动进行全局优化
     def solve_total_optimization(self):
         """使用按日求解结果作为热启动的整体优化"""
         print("开始使用热启动的整体优化...")
@@ -342,9 +352,9 @@ class Optimizer:
             if self.has_time_column:
                 self.solve_daily_optimization()
             # else:
-                # 如果没有时间列，使用随机初始解
-                # print("警告：没有时间列，无法使用按日求解作为热启动")
-                # return self.solve_total_optimization()
+            # 如果没有时间列，使用随机初始解
+            # print("警告：没有时间列，无法使用按日求解作为热启动")
+            # return self.solve_total_optimization()
 
         # 2. 创建整体优化模型
         self.model = pulp.LpProblem("光储充整体优化_热启动", pulp.LpMaximize)
@@ -485,7 +495,6 @@ class Optimizer:
 
         return self.results
 
-
     # def solve_total_optimization(self):
     #     """整体优化"""
     #     print("开始整体优化...")
@@ -581,8 +590,8 @@ class Optimizer:
         # 1. 光伏出力约束
         for t in range(self.T):
             self.model += (self.vars['pv_to_charging'][t] +
-                          self.vars['pv_to_storage'][t] +
-                          self.vars['pv_to_grid'][t] <= self.pv_generation[t])
+                           self.vars['pv_to_storage'][t] +
+                           self.vars['pv_to_grid'][t] <= self.pv_generation[t])
 
         # 2. 光伏上网约束（如果光伏不允许上网，则上网电量为0）
         if self.time_info.pv_allow_grid == 2:  # 2表示不允许上网
@@ -592,47 +601,47 @@ class Optimizer:
         # 3. 充电桩负荷约束
         for t in range(self.T):
             self.model += (self.vars['pv_to_charging'][t] +
-                          self.vars['storage_to_charging'][t] +
-                          self.vars['grid_to_charging'][t] <= self.charging_load[t])
+                           self.vars['storage_to_charging'][t] +
+                           self.vars['grid_to_charging'][t] <= self.charging_load[t])
 
         # 4. 最大需量约束
         for t in range(self.T):
             self.model += (self.vars['grid_to_storage'][t] +
-                          self.vars['grid_to_charging'][t] <= self.time_info.max_demand)
+                           self.vars['grid_to_charging'][t] <= self.time_info.max_demand)
 
         # 5. 储能功率约束
         for t in range(self.T):
             # 充电功率约束
             self.model += (self.vars['pv_to_storage'][t] +
-                          self.vars['grid_to_storage'][t] <=
-                          self.storage_info.rated_power * self.vars['charge_flag'][t])
+                           self.vars['grid_to_storage'][t] <=
+                           self.storage_info.rated_power * self.vars['charge_flag'][t])
 
             # 放电功率约束
             self.model += (self.vars['storage_to_charging'][t] <=
-                          self.storage_info.rated_power * self.vars['discharge_flag'][t])
+                           self.storage_info.rated_power * self.vars['discharge_flag'][t])
 
             # 充放电互斥约束
             self.model += (self.vars['charge_flag'][t] +
-                          self.vars['discharge_flag'][t] <= 1)
+                           self.vars['discharge_flag'][t] <= 1)
 
         # 6. 储能SOC动态约束
         # 初始SOC
         self.model += (self.vars['soc'][0] ==
-                      self.storage_info.initial_soc * self.storage_info.capacity)
+                       self.storage_info.initial_soc * self.storage_info.capacity)
 
         # SOC动态更新
         for t in range(1, self.T):
-            charge_amount = (self.vars['pv_to_storage'][t-1] +
-                            self.vars['grid_to_storage'][t-1]) * self.storage_info.charge_eff
-            discharge_amount = (self.vars['storage_to_charging'][t-1]) / self.storage_info.discharge_eff
+            charge_amount = (self.vars['pv_to_storage'][t - 1] +
+                             self.vars['grid_to_storage'][t - 1]) * self.storage_info.charge_eff
+            discharge_amount = (self.vars['storage_to_charging'][t - 1]) / self.storage_info.discharge_eff
 
             self.model += (self.vars['soc'][t] ==
-                          self.vars['soc'][t-1] + charge_amount * time_step_hours -
-                          discharge_amount * time_step_hours)
+                           self.vars['soc'][t - 1] + charge_amount * time_step_hours -
+                           discharge_amount * time_step_hours)
 
         # 最终SOC约束
-        self.model += (self.vars['soc'][self.T-1] >=
-                      self.storage_info.end_soc * self.storage_info.capacity)
+        self.model += (self.vars['soc'][self.T - 1] >=
+                       self.storage_info.end_soc * self.storage_info.capacity)
 
     def set_objective(self):
         """设置目标函数（用于整体优化）"""
@@ -672,13 +681,46 @@ class Optimizer:
             if self.time_info.optimization_type == 'daily':
                 # 按日优化
                 if self.has_time_column:
-                    return self.solve_daily_optimization()
+                    results = self.solve_daily_optimization()
                 else:
                     print("警告: 没有时间列，无法进行按日优化，将进行整体优化")
                     return self.solve_total_optimization()
             else:
                 # 整体优化
-                return self.solve_total_optimization()
+                results = self.solve_total_optimization()
+
+            # 新增：提取并验证策略（仅当按日优化且有多天数据时）
+            if results.success and self.time_info.optimization_type == 'daily' and \
+                    hasattr(self, 'all_results') and len(self.all_results) > 1:
+
+                if StrategyExtractor is not None:
+                    # 使用策略提取器
+                    extractor = StrategyExtractor(
+                        self.storage_info,
+                        self.time_info,
+                        self.df,
+                        self.all_results
+                    )
+
+                    strategy_results = extractor.extract_strategy()
+
+                    # 更新优化结果
+                    results.strategy_table = strategy_results.get('strategy_table')
+                    results.strategy_validation = strategy_results.get('validation')
+                    results.workday_strategy = strategy_results.get('workday_strategy')
+                    results.holiday_strategy = strategy_results.get('holiday_strategy')
+
+                    # 显示摘要
+                    summary = strategy_results.get('summary', {})
+                    if summary:
+                        print(f"\n策略提取完成:")
+                        print(f"  充电时段: {summary.get('充电时段数', 0)}个")
+                        print(f"  放电时段: {summary.get('放电时段数', 0)}个")
+                        print(f"  收益达成率: {summary.get('收益达成率', 0):.1f}%")
+                else:
+                    print("策略提取器不可用，跳过策略提取")
+
+            return results
 
         except Exception as e:
             print(f"求解过程中出错: {e}")
@@ -707,13 +749,13 @@ class Optimizer:
 
         # 储能利用情况
         summary['储能充电总量(kWh)'] = (sum(var_values['pv_to_storage']) +
-                                      sum(var_values['grid_to_storage'])) * time_step_hours
+                                        sum(var_values['grid_to_storage'])) * time_step_hours
         summary['储能放电总量(kWh)'] = (sum(var_values['storage_to_charging'])) * time_step_hours
 
         # 充电桩供电情况
         summary['充电桩总供电量(kWh)'] = (sum(var_values['pv_to_charging']) +
-                                       sum(var_values['storage_to_charging']) +
-                                       sum(var_values['grid_to_charging'])) * time_step_hours
+                                          sum(var_values['storage_to_charging']) +
+                                          sum(var_values['grid_to_charging'])) * time_step_hours
 
         # 计算收益
         summary['光伏收益(元)'] = (
@@ -740,22 +782,25 @@ class Optimizer:
         summary['场站总收益(元)'] = summary['光伏收益(元)'] + summary['储能收益(元)'] + summary['充电桩收益(元)']
 
         # 计算效率指标
-        pv_total_used = summary['光伏给充电桩充电量(kWh)'] + summary['光伏给储能充电量(kWh)'] + summary['光伏上网电量(kWh)']
-        summary['光伏利用率(%)'] = pv_total_used / summary['总光伏发电量(kWh)'] * 100 if summary['总光伏发电量(kWh)'] > 0 else 0
+        pv_total_used = summary['光伏给充电桩充电量(kWh)'] + summary['光伏给储能充电量(kWh)'] + summary[
+            '光伏上网电量(kWh)']
+        summary['光伏利用率(%)'] = pv_total_used / summary['总光伏发电量(kWh)'] * 100 if summary[
+                                                                                             '总光伏发电量(kWh)'] > 0 else 0
 
         pv_local_usage = summary['光伏给充电桩充电量(kWh)'] + summary['光伏给储能充电量(kWh)']
         summary['光伏本地消纳率(%)'] = pv_local_usage / pv_total_used * 100 if pv_total_used > 0 else 0
 
-        summary['负荷满足率(%)'] = summary['充电桩总供电量(kWh)'] / summary['总充电桩负荷(kWh)'] * 100 if summary['总充电桩负荷(kWh)'] > 0 else 0
+        summary['负荷满足率(%)'] = summary['充电桩总供电量(kWh)'] / summary['总充电桩负荷(kWh)'] * 100 if summary[
+                                                                                                              '总充电桩负荷(kWh)'] > 0 else 0
 
         # 计算等效循环次数
         total_energy_throughput = summary['储能充电总量(kWh)'] + summary['储能放电总量(kWh)']
         summary['储能等效循环次数'] = total_energy_throughput / (2 * self.storage_info.capacity)
-        
+
         # 如果是按日优化，添加每天的收益信息
         if self.time_info.optimization_type == 'daily' and hasattr(self, 'all_results'):
             for day_idx, day_result in enumerate(self.all_results):
-                summary[f'第{day_idx+1}天收益(元)'] = day_result['objective']
+                summary[f'第{day_idx + 1}天收益(元)'] = day_result['objective']
 
         # 新增：光伏上网设置信息
         summary['光伏上网设置'] = '允许上网' if self.time_info.pv_allow_grid == 1 else '不允许上网'
